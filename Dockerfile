@@ -1,33 +1,11 @@
-# Use Python 3.11 slim image
-FROM python:3.11-slim
-
-# Set working directory
-WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    postgresql-client \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install uv
-RUN pip install --no-cache-dir uv
-
-# Copy dependency files
-COPY pyproject.toml uv.lock* ./
-
-# Install dependencies using uv
-RUN uv pip install --system -r pyproject.toml
-
-# Copy application code
-COPY . .
-
-# Create non-root user
-RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
-USER appuser
-
-# Expose port
-EXPOSE 8000
-
-# Default command (can be overridden in docker-compose)
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+FROM python:3.13-slim
+COPY --from=ghcr.io/astral-sh/uv:0.9.1 /uv /usr/local/bin/uv
+WORKDIR /srv
+ENV PATH="/srv/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-cache
+COPY app app
+COPY migrations migrations
+COPY alembic.ini .
+USER 10001:10001
+CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8000"]

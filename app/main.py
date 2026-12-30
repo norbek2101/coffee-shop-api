@@ -1,65 +1,68 @@
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
-from app.core.config import settings
-from app.db.database import engine, Base
 from app.api import auth, users
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """
-    Handles startup and shutdown events for the application.
-    Creates database tables on startup.
-    """
-    # Startup: create tables if they don't exist
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    
-    yield
-    
-    # Shutdown: cleanup can go here if needed later
-
-
-# Initialize FastAPI app
-app = FastAPI(
-    title=settings.APP_NAME,
-    description="Coffee Shop API",
-    version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
-    lifespan=lifespan
+from app.bootstrap import Container
+from app.config import Settings
+from app.domain.users import (
+    DomainError,
+    DuplicateEmail,
+    Forbidden,
+    InvalidVerification,
+    NotFound,
+    TooSoon,
+    Unauthorized,
 )
 
-# CORS setup - allows frontend to communicate with API
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Register route handlers
-app.include_router(
-    auth.router,
-    prefix="/auth",
-    tags=["Authentication"]
-)
-
-app.include_router(
-    users.router,
-    prefix="/users",
-    tags=["Users"]
-)
+STATUS = {
+    DuplicateEmail: 409,
+    Unauthorized: 401,
+    Forbidden: 403,
+    NotFound: 404,
+    TooSoon: 429,
+    InvalidVerification: 400,
+}
 
 
-@app.get("/", tags=["Root"])
-async def root():
-    """Root endpoint - API health check"""
-    return {
-        "message": "Coffee Shop API - User Management Module",
-        "status": "running",
-        "docs": "/docs"
-    }
+def create_app(settings: Settings | None = None):
+    @asynccontextmanager
+    async def lifespan(app):
+        container = Container(settings or Settings())
+        app.state.container = container
+        try:
+            yield
+        finally:
+            await container.engine.dispose()
+
+    app = FastAPI(title="Coffee Shop API", version="2.0.0", lifespan=lifespan)
+    app.include_router(auth.router)
+    app.include_router(users.router)
+
+    @app.exception_handler(DomainError)
+    async def domain_error(request, exc):
+        headers = (
+            {"WWW-Authenticate": "Bearer"} if isinstance(exc, Unauthorized) else {}
+        )
+        return JSONResponse(
+            {"detail": str(exc)}, status_code=STATUS[type(exc)], headers=headers
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        # Never echo raw credentials in error responses.
+        return JSONResponse(
+            {
+                "detail": [
+                    {k: e[k] for k in ("loc", "type", "msg")} for e in exc.errors()
+                ]
+            },
+            status_code=422,
+        )
+
+    return app
+
+
+app = create_app()
